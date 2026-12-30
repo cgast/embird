@@ -1,0 +1,25 @@
+slug: tech
+name: Technology
+language: en
+description: Computing, AI, open source, hardware, and tech policy
+feeds:
+  - name: Ars Technica
+    url: https://feeds.arstechnica.com/arstechnica/index
+  - name: The Verge
+    url: https://www.theverge.com/rss/index.xml
+  - name: TechCrunch
+    url: https://techcrunch.com/feed/
+  - name: Wired
+    url: https://www.wired.com/feed/rss
+  - name: The Register
+    url: https://www.theregister.com/headlines.atom
+  - name: Hacker News Frontpage
+    url: https://hnrss.org/frontpage
+  - name: MIT Technology Review
+    url: https://www.technologyreview.com/feed/
+  - name: 404 Media
+    url: https://www.404media.co/rss/
+  - name: LWN.net
+    url: https://lwn.net/headlines/rss
+  - name: Slashdot
+    url: https://rss.slashdot.org/Slashdot/slashdotMain

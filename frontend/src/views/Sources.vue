@@ -2,7 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { useTopicApi } from '../composables/useTopicApi'
 
-const { apiUrl } = useTopicApi()
+const { apiUrl, authHeaders } = useTopicApi()
 
 const sources = ref([])
 const loading = ref(true)
@@ -41,7 +41,7 @@ const addSource = async () => {
   try {
     const response = await fetch(apiUrl('/urls'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newSource.value)
     })
 
@@ -64,7 +64,8 @@ const deleteSource = async (id) => {
 
   try {
     const response = await fetch(apiUrl(`/urls/${id}`), {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: authHeaders()
     })
 
     if (!response.ok) throw new Error('Failed to delete source')

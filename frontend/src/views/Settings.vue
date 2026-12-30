@@ -1,11 +1,27 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { useTopicApi } from '../composables/useTopicApi'
+import { useReaderPrefs } from '../composables/useReaderPrefs'
 
-const { apiUrl, topicSlug } = useTopicApi()
+const { apiUrl, topicSlug, authHeaders } = useTopicApi()
+const {
+  readingDepth,
+  fontSize,
+  mutedKeywords,
+  readStoryKeys,
+  hideRead,
+  addMutedKeyword,
+  removeMutedKeyword,
+  clearReadHistory,
+} = useReaderPrefs()
 
 // Tab state
-const activeTab = ref('preferences')
+const activeTab = ref('reader')
+const newMuteWord = ref('')
+const editionActionLoading = ref(false)
+const feedSyncLoading = ref(false)
+const adminActionMessage = ref(null)
+const adminActionError = ref(null)
 
 // Login state
 const isLoggedIn = ref(false)
@@ -67,7 +83,7 @@ const handleLogin = async () => {
     }
 
     const data = await response.json()
-    localStorage.setItem('embird_token', data.token || 'authenticated')
+    localStorage.setItem('embird_token', data.token)
     isLoggedIn.value = true
     loginForm.value = { username: '', password: '' }
 
@@ -107,7 +123,7 @@ const createVector = async () => {
   try {
     const response = await fetch(apiUrl('/preference-vectors'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newVector.value)
     })
     if (!response.ok) {
@@ -125,7 +141,10 @@ const createVector = async () => {
 const deleteVector = async (id) => {
   if (!confirm('Are you sure you want to delete this vector?')) return
   try {
-    const response = await fetch(apiUrl(`/preference-vectors/${id}`), { method: 'DELETE' })
+    const response = await fetch(apiUrl(`/preference-vectors/${id}`), {
+      method: 'DELETE',
+      headers: authHeaders()
+    })
     if (!response.ok) throw new Error('Failed to delete vector')
     await fetchVectors()
   } catch (err) {
@@ -140,7 +159,7 @@ const saveEditVector = async (vector) => {
   try {
     const response = await fetch(apiUrl(`/preference-vectors/${vector.id}`), {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ title: vector.title, description: vector.description })
     })
     if (!response.ok) throw new Error('Failed to update vector')
@@ -197,7 +216,7 @@ const saveEditTopic = async () => {
     topicError.value = null
     const response = await fetch(`/api/topics/${topicSlug.value}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(topicForm.value)
     })
     if (!response.ok) {
@@ -236,7 +255,7 @@ const addSource = async () => {
   try {
     const response = await fetch(apiUrl('/urls'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newSource.value)
     })
     if (!response.ok) {
@@ -254,7 +273,10 @@ const addSource = async () => {
 const deleteSource = async (id) => {
   if (!confirm('Are you sure you want to delete this source?')) return
   try {
-    const response = await fetch(apiUrl(`/urls/${id}`), { method: 'DELETE' })
+    const response = await fetch(apiUrl(`/urls/${id}`), {
+      method: 'DELETE',
+      headers: authHeaders()
+    })
     if (!response.ok) throw new Error('Failed to delete source')
     await fetchSources()
   } catch (err) {
@@ -272,6 +294,52 @@ const getDomain = (url) => {
     return new URL(url).hostname.replace('www.', '')
   } catch {
     return url
+  }
+}
+
+const handleAddMute = () => {
+  if (addMutedKeyword(newMuteWord.value)) {
+    newMuteWord.value = ''
+  }
+}
+
+const triggerEditionGeneration = async () => {
+  try {
+    editionActionLoading.value = true
+    adminActionError.value = null
+    adminActionMessage.value = null
+    const response = await fetch(apiUrl('/editions/generate'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ slot: 'daily', force: true }),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.detail || 'Failed to generate edition')
+    adminActionMessage.value = `Published ${data.edition_date} (${data.slot}) edition with ${data.story_count} stories.`
+  } catch (err) {
+    adminActionError.value = err.message
+  } finally {
+    editionActionLoading.value = false
+  }
+}
+
+const triggerFeedSync = async () => {
+  try {
+    feedSyncLoading.value = true
+    adminActionError.value = null
+    adminActionMessage.value = null
+    const response = await fetch('/api/feeds/sync', {
+      method: 'POST',
+      headers: authHeaders(),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data.detail || 'Failed to sync feed packs')
+    adminActionMessage.value = `Feed packs synced: ${data.topics_created} topics added, ${data.sources_created} sources added.`
+    await fetchSources()
+  } catch (err) {
+    adminActionError.value = err.message
+  } finally {
+    feedSyncLoading.value = false
   }
 }
 
@@ -294,10 +362,16 @@ onMounted(() => {
     <!-- Tabs -->
     <div class="tabs">
       <button
+        :class="['tab', { active: activeTab === 'reader' }]"
+        @click="activeTab = 'reader'"
+      >
+        Reader
+      </button>
+      <button
         :class="['tab', { active: activeTab === 'preferences' }]"
         @click="activeTab = 'preferences'"
       >
-        Preferences
+        Lenses
       </button>
       <button
         :class="['tab', { active: activeTab === 'sources' }]"
@@ -310,8 +384,88 @@ onMounted(() => {
         :class="['tab', { active: activeTab === 'topic' }]"
         @click="activeTab = 'topic'"
       >
-        Topic
+        Topic & Editions
       </button>
+    </div>
+
+    <!-- Reader tab (local-only, zero tracking) -->
+    <div v-if="activeTab === 'reader'" class="tab-content">
+      <div class="card mb-4">
+        <div class="card-header">
+          <h2>Reading Preferences</h2>
+        </div>
+        <div class="card-body">
+          <p class="text-muted mb-3">
+            Saved locally in your browser. Zero tracking, no account required.
+          </p>
+
+          <div class="form-group mb-3">
+            <label>Default Reading Depth</label>
+            <select v-model="readingDepth" class="form-select">
+              <option value="headlines">Headlines only (compact scan)</option>
+              <option value="brief">Brief (headline + neutral summary)</option>
+              <option value="full">Full analysis (expanded highlights, perspectives & sources)</option>
+            </select>
+          </div>
+
+          <div class="form-group mb-3">
+            <label>Text Size</label>
+            <select v-model="fontSize" class="form-select">
+              <option value="sm">Small</option>
+              <option value="md">Medium (Default)</option>
+              <option value="lg">Large</option>
+              <option value="xl">Extra Large</option>
+            </select>
+          </div>
+
+          <div class="form-group mb-3">
+            <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer;">
+              <input v-model="hideRead" type="checkbox" style="width: auto;" />
+              <span>Hide read stories by default</span>
+            </label>
+          </div>
+
+          <div class="form-group mb-3">
+            <label>Muted Keywords</label>
+            <form @submit.prevent="handleAddMute" style="display: flex; gap: 0.5rem; margin-bottom: 0.6rem;">
+              <input v-model="newMuteWord" type="text" placeholder="Add keyword to hide from briefings..." />
+              <button type="submit" class="btn btn-primary btn-sm">Mute</button>
+            </form>
+            <div v-if="mutedKeywords.length" style="display: flex; flex-wrap: wrap; gap: 0.4rem;">
+              <span
+                v-for="kw in mutedKeywords"
+                :key="kw"
+                class="badge badge-secondary"
+                style="display: inline-flex; align-items: center; gap: 0.35rem;"
+              >
+                {{ kw }}
+                <button
+                  type="button"
+                  style="background: none; border: none; color: inherit; cursor: pointer; font-weight: bold;"
+                  @click="removeMutedKeyword(kw)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <p v-else class="text-muted" style="font-size: 0.85rem;">No muted keywords configured.</p>
+          </div>
+
+          <div class="form-group">
+            <label>Read History ({{ readStoryKeys.size }} stories marked read)</label>
+            <div>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="readStoryKeys.size === 0"
+                @click="clearReadHistory"
+              >
+                Clear Read History
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Preferences tab -->
@@ -556,6 +710,42 @@ onMounted(() => {
       <!-- Empty state -->
       <div v-else class="empty-state">
         <p class="text-muted">Topic not found.</p>
+      </div>
+
+      <!-- Editions & Declarative Feed Packs Admin Controls -->
+      <div class="card mt-4">
+        <div class="card-header">
+          <h2>Editions & Feed Packs</h2>
+        </div>
+        <div class="card-body">
+          <div v-if="adminActionError" class="alert mb-3">
+            <strong>Error:</strong> {{ adminActionError }}
+          </div>
+          <div v-if="adminActionMessage" class="alert alert-success mb-3">
+            {{ adminActionMessage }}
+          </div>
+          <p class="text-muted mb-3">
+            Generate a synthesized briefing edition immediately for this topic, or sync declarative YAML/JSON feed packs from <code>feeds/</code>.
+          </p>
+          <div class="form-actions" style="flex-wrap: wrap;">
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="editionActionLoading"
+              @click="triggerEditionGeneration"
+            >
+              {{ editionActionLoading ? 'Generating Edition…' : 'Generate Edition Now' }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="feedSyncLoading"
+              @click="triggerFeedSync"
+            >
+              {{ feedSyncLoading ? 'Syncing Feed Packs…' : 'Sync Feed Packs' }}
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

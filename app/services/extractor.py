@@ -4,8 +4,12 @@ from typing import Dict, List, Optional
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 from readability import Document
-from newspaper import Article
-from newspaper.article import ArticleException
+try:
+    from newspaper import Article
+    from newspaper.article import ArticleException
+except ImportError:
+    Article = None
+    ArticleException = Exception
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +84,8 @@ class ContentExtractor:
     
     def _extract_with_newspaper(self, html: str, url: str) -> Optional[Dict[str, str]]:
         """Extract content using newspaper3k."""
+        if Article is None:
+            return None
         article = Article(url)
         article.set_html(html)
         article.parse()

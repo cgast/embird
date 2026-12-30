@@ -2,7 +2,17 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 /**
- * Composable that provides topic-scoped API URL building.
+ * Build request headers with the stored admin Bearer token (when logged in).
+ */
+export function authHeaders(extra = {}) {
+  const token = localStorage.getItem('embird_token')
+  return token
+    ? { ...extra, Authorization: `Bearer ${token}` }
+    : { ...extra }
+}
+
+/**
+ * Composable that provides topic-scoped API URL building and auth headers.
  * Uses the current route's topicSlug param.
  */
 export function useTopicApi() {
@@ -22,5 +32,5 @@ export function useTopicApi() {
    */
   const topicPath = (path) => `/${topicSlug.value}${path}`
 
-  return { topicSlug, apiUrl, topicPath }
+  return { topicSlug, apiUrl, topicPath, authHeaders }
 }

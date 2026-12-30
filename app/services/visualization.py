@@ -5,7 +5,6 @@ import logging
 import traceback
 import re
 from collections import Counter
-import umap
 import numpy as np
 from sqlalchemy import select, text, update, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -88,6 +87,9 @@ def _enrich_article(news_item: NewsItem, similarity: float, cluster_id: int) -> 
         "summary": news_item.summary,
         "url": news_item.url,
         "source_url": news_item.source_url,
+        "published_at": news_item.published_at.isoformat() if news_item.published_at else None,
+        "image_url": news_item.image_url,
+        "author": news_item.author,
         "first_seen_at": news_item.first_seen_at.isoformat() if news_item.first_seen_at else None,
         "last_seen_at": news_item.last_seen_at.isoformat() if news_item.last_seen_at else None,
         "hit_count": news_item.hit_count,
@@ -218,11 +220,19 @@ async def generate_clusters(db: AsyncSession, hours: int, min_similarity: float,
         logger.error(f"Clustering error: {str(e)}\n{traceback.format_exc()}")
         raise
 
-async def generate_umap_visualization(db: AsyncSession, hours: int, min_similarity: float, topic_id: int = 1, language: str = DEFAULT_LANGUAGE) -> List[dict]:
+async def generate_umap_visualization(
+    db: AsyncSession,
+    hours: int,
+    min_similarity: float,
+    topic_id: int = 1,
+    language: str = DEFAULT_LANGUAGE,
+    clusters: Optional[Dict[int, dict]] = None,
+) -> List[dict]:
     """Generate UMAP visualization data for a specific topic."""
     try:
-        # First generate clusters to get cluster assignments
-        clusters = await generate_clusters(db, hours, min_similarity, topic_id=topic_id, language=language)
+        # Reuse precomputed clusters when provided to avoid duplicate clustering
+        if clusters is None:
+            clusters = await generate_clusters(db, hours, min_similarity, topic_id=topic_id, language=language)
 
         # Rank clusters by article count and keep only top 20
         TOP_N_CLUSTERS = 20
@@ -318,6 +328,7 @@ async def generate_umap_visualization(db: AsyncSession, hours: int, min_similari
             return []
 
         try:
+            import umap
             reducer = umap.UMAP(
                 n_components=2,
                 random_state=42,
@@ -392,26 +403,9 @@ async def update_visualizations(db: AsyncSession, topic_id: int = 1, language: s
         min_similarity = settings.VISUALIZATION_SIMILARITY
 
         try:
-            # Generate UMAP visualization
-            umap_data = await generate_umap_visualization(db, hours, min_similarity, topic_id=topic_id, language=language)
-
-            # Upsert UMAP visualization for this topic
-            umap_stmt = pg_insert(NewsUMAP).values(
-                topic_id=topic_id,
-                hours=hours,
-                min_similarity=min_similarity,
-                visualization=umap_data,
-                created_at=func.now()
-            ).on_conflict_do_update(
-                constraint='uix_umap_topic_hours_similarity',
-                set_=dict(visualization=umap_data, created_at=func.now())
-            )
-            await db.execute(umap_stmt)
-
-            # Generate and store clusters
+            # Generate and store clusters once, then reuse for UMAP
             clusters_data = await generate_clusters(db, hours, min_similarity, topic_id=topic_id, language=language)
 
-            # Upsert clusters for this topic
             clusters_stmt = pg_insert(NewsClusters).values(
                 topic_id=topic_id,
                 hours=hours,
@@ -423,6 +417,28 @@ async def update_visualizations(db: AsyncSession, topic_id: int = 1, language: s
                 set_=dict(clusters=clusters_data, created_at=func.now())
             )
             await db.execute(clusters_stmt)
+
+            # Generate UMAP visualization reusing the computed clusters
+            umap_data = await generate_umap_visualization(
+                db,
+                hours,
+                min_similarity,
+                topic_id=topic_id,
+                language=language,
+                clusters=clusters_data,
+            )
+
+            umap_stmt = pg_insert(NewsUMAP).values(
+                topic_id=topic_id,
+                hours=hours,
+                min_similarity=min_similarity,
+                visualization=umap_data,
+                created_at=func.now()
+            ).on_conflict_do_update(
+                constraint='uix_umap_topic_hours_similarity',
+                set_=dict(visualization=umap_data, created_at=func.now())
+            )
+            await db.execute(umap_stmt)
 
         except Exception as e:
             logger.error(f"Error updating visualizations for topic {topic_id}, {hours}h and {min_similarity} similarity: {str(e)}\n{traceback.format_exc()}")

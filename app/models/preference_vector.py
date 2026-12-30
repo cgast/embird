@@ -5,6 +5,7 @@ import numpy as np
 from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, func, UniqueConstraint
 from pgvector.sqlalchemy import Vector
 
+from app.config import settings
 from app.models.news import Base
 
 class PreferenceVectorBase(BaseModel):
@@ -36,7 +37,7 @@ class PreferenceVector(Base):
     topic_id = Column(Integer, ForeignKey("topics.id"), nullable=False, index=True)
     title = Column(Text, nullable=False)
     description = Column(Text, nullable=False)
-    embedding = Column(Vector(1024), nullable=True)  # Using 1024 dimensions for Cohere embed-english-v3.0
+    embedding = Column(Vector(settings.VECTOR_DIMENSIONS), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 

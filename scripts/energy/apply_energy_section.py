@@ -19,6 +19,7 @@ Standard library only; no install needed.
 import argparse
 import csv
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -33,13 +34,16 @@ TOPIC = {
 
 
 class Api:
-    def __init__(self, base_url):
+    def __init__(self, base_url, api_key=None):
         self.base = base_url.rstrip("/") + "/api"
+        self.api_key = api_key
 
     def request(self, method, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method=method,
-                                     headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = resp.read()
@@ -61,11 +65,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("feeds_csv")
     parser.add_argument("--base-url", default="https://news.cgast.org")
+    parser.add_argument("--api-key", default=os.environ.get("EMBIRD_API_KEY", ""), help="Admin bearer token or ADMIN_API_KEY")
     parser.add_argument("--apply", action="store_true", help="make the changes (default: dry run)")
     args = parser.parse_args()
 
     feeds = load_feeds(args.feeds_csv)
-    api = Api(args.base_url)
+    api = Api(args.base_url, api_key=args.api_key or None)
     topics = {t["slug"]: t for t in api.request("GET", "/topics")}
 
     existing_urls = set()

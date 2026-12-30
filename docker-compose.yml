@@ -31,8 +31,22 @@ services:
       - PORT=8000
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/newsdb
       - SQLITE_PATH=/app/data/urls.db
-      - COHERE_API_KEY=${COHERE_API_KEY}
-      - CRAWLER_INTERVAL=3600  # 1 hour in seconds
+      - AUTH_SECRET_KEY=${AUTH_SECRET_KEY:-}
+      - ADMIN_API_KEY=${ADMIN_API_KEY:-}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@admin.com}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-adminadminadmin}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-cohere}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-embed-multilingual-v3.0}
+      - COHERE_API_KEY=${COHERE_API_KEY:-}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
+      - EMBEDDING_API_BASE=${EMBEDDING_API_BASE:-https://api.openai.com/v1}
+      - LLM_ENABLED=${LLM_ENABLED:-true}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - AUTO_SYNC_FEEDS_ON_STARTUP=${AUTO_SYNC_FEEDS_ON_STARTUP:-false}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost}
+      - CRAWLER_INTERVAL=${CRAWLER_INTERVAL:-3600}
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,7 +58,7 @@ services:
       retries: 3
       start_period: 30s
 
-  # Postgres with pgvector extension for vector embeddings
+  # Postgres with pgvector extension for vector embeddings, sources, and editions
   postgres:
     image: pgvector/pgvector:pg15
     environment:
@@ -62,7 +76,7 @@ services:
       start_period: 10s
     restart: unless-stopped
 
-  # Crawler service (separated for scalability)
+  # Crawler service (RSS-first, PostgreSQL-backed sources)
   crawler:
     build:
       context: .
@@ -73,8 +87,13 @@ services:
       - SERVICE_TYPE=crawler
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/newsdb
       - SQLITE_PATH=/app/data/urls.db
-      - COHERE_API_KEY=${COHERE_API_KEY}
-      - CRAWLER_INTERVAL=3600  # 1 hour in seconds
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-cohere}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-embed-multilingual-v3.0}
+      - COHERE_API_KEY=${COHERE_API_KEY:-}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
+      - EMBEDDING_API_BASE=${EMBEDDING_API_BASE:-https://api.openai.com/v1}
+      - CRAWLER_RSS_SCRAPE_FULL_TEXT=${CRAWLER_RSS_SCRAPE_FULL_TEXT:-false}
+      - CRAWLER_INTERVAL=${CRAWLER_INTERVAL:-3600}
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,7 +105,7 @@ services:
       retries: 3
       start_period: 30s
 
-  # Embeddings service (separate service for vector operations)
+  # Embeddings, clustering & scheduled edition synthesis worker
   embeddings:
     build:
       context: .
@@ -94,7 +113,18 @@ services:
     environment:
       - SERVICE_TYPE=embeddings
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/newsdb
-      - COHERE_API_KEY=${COHERE_API_KEY}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-cohere}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-embed-multilingual-v3.0}
+      - COHERE_API_KEY=${COHERE_API_KEY:-}
+      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
+      - EMBEDDING_API_BASE=${EMBEDDING_API_BASE:-https://api.openai.com/v1}
+      - LLM_ENABLED=${LLM_ENABLED:-true}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - EDITION_AUTO_PUBLISH=${EDITION_AUTO_PUBLISH:-true}
+      - EDITION_SCHEDULE_HOURS=${EDITION_SCHEDULE_HOURS:-6,18}
+      - EDITION_WINDOW_HOURS=${EDITION_WINDOW_HOURS:-24}
     entrypoint: ["python", "-m", "app.services.embedding_worker"]
     depends_on:
       postgres:

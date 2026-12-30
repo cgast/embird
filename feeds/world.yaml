@@ -1,0 +1,25 @@
+slug: world
+name: World
+language: en
+description: Global news, geopolitics, and international affairs from diverse international outlets
+feeds:
+  - name: BBC World
+    url: https://feeds.bbci.co.uk/news/world/rss.xml
+  - name: The Guardian World
+    url: https://www.theguardian.com/world/rss
+  - name: NPR World
+    url: https://feeds.npr.org/1004/rss.xml
+  - name: Al Jazeera
+    url: https://www.aljazeera.com/xml/rss/all.xml
+  - name: Deutsche Welle World
+    url: https://rss.dw.com/xml/rss-en-world
+  - name: France 24
+    url: https://www.france24.com/en/rss
+  - name: ABC News International
+    url: https://abcnews.go.com/abcnews/internationalheadlines
+  - name: CBC World
+    url: https://www.cbc.ca/webfeed/rss/rss-world
+  - name: Nikkei / NHK World
+    url: https://www3.nhk.or.jp/rss/news/cat6.xml
+  - name: Euronews
+    url: https://www.euronews.com/rss?level=theme&name=news

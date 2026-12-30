@@ -21,8 +21,9 @@ RUN adduser --disabled-password --gecos '' appuser
 RUN mkdir -p /app/data && \
     chown -R appuser:appuser /app/data
 
-# Copy application code
+# Copy application code and declarative feed packs
 COPY app /app/app
+COPY feeds /app/feeds
 
 # Copy and set permissions on entrypoint script before switching user
 COPY entrypoint.sh /app/

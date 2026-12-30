@@ -1,11 +1,15 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { authHeaders } from '../composables/useTopicApi'
+import { useReaderPrefs } from '../composables/useReaderPrefs'
 
 const router = useRouter()
+const { orderTopics, isTopicHidden } = useReaderPrefs()
 
 const topics = ref([])
 const topicClusters = ref({})
+const topicEditionMeta = ref({})
 const loading = ref(true)
 const error = ref(null)
 const isLoggedIn = ref(false)
@@ -15,6 +19,10 @@ const showCreateForm = ref(false)
 const newTopic = ref({ name: '', slug: '', description: '' })
 const createError = ref(null)
 const createLoading = ref(false)
+
+const visibleTopics = computed(() =>
+  orderTopics(topics.value).filter((t) => !isTopicHidden(t.slug))
+)
 
 const checkLogin = () => {
   isLoggedIn.value = !!localStorage.getItem('embird_token')
@@ -36,17 +44,44 @@ const fetchTopics = async () => {
 
 const fetchClustersForTopic = async (topicSlug) => {
   try {
+    // Prefer latest published edition (synthesized briefing)
+    const edRes = await fetch(`/api/${topicSlug}/editions/latest`)
+    if (edRes.ok) {
+      const edition = await edRes.json()
+      topicEditionMeta.value[topicSlug] = {
+        edition_date: edition.edition_date,
+        slot: edition.slot,
+        story_count: edition.story_count,
+        source_count: edition.source_count,
+      }
+      topicClusters.value[topicSlug] = (edition.stories || []).slice(0, 3).map((s) => ({
+        id: s.id,
+        isStory: true,
+        headline: s.headline,
+        short_summary: s.short_summary,
+        category_tag: s.category_tag,
+        source_count: s.source_count,
+        article_count: s.article_count,
+        is_developing: s.is_developing,
+      }))
+      return
+    }
+
+    // Fallback to live clusters when no edition exists yet
     const response = await fetch(`/api/${topicSlug}/news/clusters`)
-    if (!response.ok) return
+    if (!response.ok) {
+      topicClusters.value[topicSlug] = []
+      return
+    }
     const clusters = await response.json()
 
-    // Flatten subclusters same as ClusterHome, then take top 3 by score
     const items = []
     for (const [clusterId, cluster] of Object.entries(clusters)) {
       if (cluster.subclusters && cluster.subclusters.length > 1) {
         for (const sub of cluster.subclusters) {
           items.push({
             id: `${clusterId}-${sub.name}`,
+            isStory: false,
             name: sub.name,
             parentName: cluster.name || `Cluster ${clusterId}`,
             articles: sub.articles || [],
@@ -56,6 +91,7 @@ const fetchClustersForTopic = async (topicSlug) => {
       } else {
         items.push({
           id: clusterId,
+          isStory: false,
           name: cluster.name || `Cluster ${clusterId}`,
           parentName: null,
           articles: cluster.articles || [],
@@ -67,7 +103,8 @@ const fetchClustersForTopic = async (topicSlug) => {
     items.sort((a, b) => b.score - a.score)
     topicClusters.value[topicSlug] = items.slice(0, 3)
   } catch (err) {
-    console.error(`Error fetching clusters for ${topicSlug}:`, err)
+    topicClusters.value[topicSlug] = []
+    console.error(`Error fetching briefing for ${topicSlug}:`, err)
   }
 }
 
@@ -129,7 +166,7 @@ const createTopic = async () => {
     createError.value = null
     const response = await fetch('/api/topics', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newTopic.value)
     })
     if (!response.ok) {
@@ -150,10 +187,17 @@ const goToTopic = (slug) => {
   router.push(`/${slug}/`)
 }
 
+const goToItem = (slug, item) => {
+  if (item.isStory) {
+    router.push(`/${slug}/story/${item.id}`)
+  } else {
+    router.push(`/${slug}/`)
+  }
+}
+
 onMounted(async () => {
   checkLogin()
   await fetchTopics()
-  // Fetch clusters for all topics in parallel
   await Promise.all(topics.value.map(t => fetchClustersForTopic(t.slug)))
 })
 </script>
@@ -216,14 +260,17 @@ onMounted(async () => {
 
       <div class="topics-grid">
         <div
-          v-for="topic in topics"
+          v-for="topic in visibleTopics"
           :key="topic.slug"
           class="topic-section"
         >
           <div class="topic-section-header" @click="goToTopic(topic.slug)">
             <h2>{{ topic.name }}</h2>
-            <p v-if="topic.description" class="text-muted topic-description">{{ topic.description }}</p>
-            <span class="view-all">View all stories &rarr;</span>
+            <p v-if="topicEditionMeta[topic.slug]" class="text-muted topic-description">
+              {{ topicEditionMeta[topic.slug].edition_date }} · {{ topicEditionMeta[topic.slug].slot }} edition · {{ topicEditionMeta[topic.slug].story_count }} stories
+            </p>
+            <p v-else-if="topic.description" class="text-muted topic-description">{{ topic.description }}</p>
+            <span class="view-all">Read briefing &rarr;</span>
           </div>
 
           <div class="topic-clusters">
@@ -235,21 +282,32 @@ onMounted(async () => {
             </div>
             <div
               v-else
-              v-for="(cluster, idx) in topicClusters[topic.slug]"
-              :key="cluster.id"
+              v-for="(item, idx) in topicClusters[topic.slug]"
+              :key="item.id"
               class="cluster-card"
-              @click="goToTopic(topic.slug)"
+              @click="goToItem(topic.slug, item)"
             >
-              <div class="cluster-rank">#{{ idx + 1 }}</div>
+              <div class="cluster-rank">{{ String(idx + 1).padStart(2, '0') }}</div>
               <div class="cluster-content">
-                <h3 v-if="getNewestArticle(cluster.articles)">{{ getNewestArticle(cluster.articles).title }}</h3>
-                <h3 v-else>{{ cluster.name }}</h3>
-                <div class="cluster-meta">
-                  <span class="tag tag-count">{{ cluster.articles.length }} article{{ cluster.articles.length !== 1 ? 's' : '' }}</span>
-                  <span v-if="getNewestArticle(cluster.articles)" class="text-muted cluster-time">
-                    {{ formatRelativeTime(getNewestArticle(cluster.articles).last_seen_at) }}
-                  </span>
-                </div>
+                <template v-if="item.isStory">
+                  <h3>{{ item.headline }}</h3>
+                  <div class="cluster-meta">
+                    <span v-if="item.category_tag" class="tag tag-count">{{ item.category_tag }}</span>
+                    <span class="text-muted cluster-time">
+                      {{ item.source_count }} source{{ item.source_count !== 1 ? 's' : '' }} · {{ item.article_count }} article{{ item.article_count !== 1 ? 's' : '' }}
+                    </span>
+                  </div>
+                </template>
+                <template v-else>
+                  <h3 v-if="getNewestArticle(item.articles)">{{ getNewestArticle(item.articles).title }}</h3>
+                  <h3 v-else>{{ item.name }}</h3>
+                  <div class="cluster-meta">
+                    <span class="tag tag-count">{{ item.articles.length }} article{{ item.articles.length !== 1 ? 's' : '' }}</span>
+                    <span v-if="getNewestArticle(item.articles)" class="text-muted cluster-time">
+                      {{ formatRelativeTime(getNewestArticle(item.articles).last_seen_at) }}
+                    </span>
+                  </div>
+                </template>
               </div>
             </div>
           </div>

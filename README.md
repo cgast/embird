@@ -185,23 +185,46 @@ npm run dev
 
 Configuration options can be set via environment variables:
 
-- `DATABASE_URL`: PostgreSQL connection string
-- `COHERE_API_KEY`: API key for Cohere embeddings
-- `CRAWLER_INTERVAL`: Interval between crawls in seconds (default: 3600)
-- `MAX_CONCURRENT_REQUESTS`: Maximum number of concurrent requests (default: 5)
-- `REQUEST_TIMEOUT`: Request timeout in seconds (default: 30)
-- `USER_AGENT`: Custom user agent string for the crawler
-- `NEWS_RETENTION_DAYS`: Number of days to keep news items (default: 30)
-- `NEWS_MAX_ITEMS`: Maximum number of news items to keep (default: 10000)
-- `VECTOR_DIMENSIONS`: Dimension of embedding vectors (default: 1024)
-- `VISUALIZATION_TIME_RANGE`: Hours of news to include in visualizations (default: 48)
-- `VISUALIZATION_SIMILARITY`: Similarity threshold for clustering (default: 0.55)
-- `FAISS_UPDATE_INTERVAL`: Interval between FAISS index updates in seconds (default: 3600)
-- `FAISS_MAX_VECTORS`: Maximum number of vectors to keep in FAISS index (default: 10000)
-- `DEBUG`: Enable debug mode (default: False)
-- `ENABLE_URL_MANAGEMENT`: Enable Sources (URL) management mode, helps to prevent destruction of the demo site (default: True)
-- `ENABLE_PREFERENCE_MANAGEMENT`: Enable Section (Preference-Vector) management mode, helps to prevent destruction of the demo site (default: True)
-- `EMBED_TITLE_ONLY`: Use only the title for generating embeddings instead of title + summary (default: True)
+### Core & Authentication
+- `DATABASE_URL`: PostgreSQL connection string (stores topics, sources, news, clusters, UMAP, editions, and stories)
+- `AUTH_REQUIRED`: Require admin bearer token or `ADMIN_API_KEY` on mutating API routes (default: `True`)
+- `AUTH_SECRET_KEY`: Secret for signing admin HMAC-SHA256 bearer tokens (falls back to a hash derived from `ADMIN_PASSWORD`)
+- `ADMIN_API_KEY`: Optional static API key accepted via `X-API-Key` or `Authorization: Bearer` for automation scripts
+- `ADMIN_EMAIL` / `ADMIN_PASSWORD`: Admin login credentials for `POST /api/auth/login`
+- `DEBUG`: Enable debug mode (default: `False`)
+- `ENABLE_URL_MANAGEMENT` / `ENABLE_PREFERENCE_MANAGEMENT` / `ENABLE_TOPIC_MANAGEMENT`: Feature flags (default: `True`)
+
+### Embeddings & Clustering
+- `EMBEDDING_PROVIDER`: `cohere` (default) or `openai` / `openai_compatible` (OpenAI, OpenRouter, Ollama, vLLM)
+- `EMBEDDING_MODEL`: Embedding model name (default: `embed-multilingual-v3.0`)
+- `COHERE_API_KEY` / `EMBEDDING_API_KEY`: Provider API key (optional for local Ollama/vLLM endpoints)
+- `EMBEDDING_API_BASE`: Base URL for OpenAI-compatible embeddings (default: `https://api.openai.com/v1`)
+- `EMBEDDING_BATCH_SIZE`: Batch size per embedding API request (default: `32`)
+- `VECTOR_DIMENSIONS`: Embedding dimensions (default: `1024`)
+- `CLUSTERING_ALGORITHM`: `agglomerative` (default, prevents single-linkage chaining) or `transitive`
+- `CLUSTERING_LINKAGE`: `average` (default) or `complete`
+
+### RSS-First Crawler & Declarative Feed Packs
+- `CRAWLER_INTERVAL`: Interval between crawls in seconds (default: `3600`)
+- `CRAWLER_RSS_SCRAPE_FULL_TEXT`: Scrape article pages for RSS feeds globally (default: `False` — RSS-first)
+- `FEEDS_DIR`: Directory containing declarative `.yaml`/`.json` feed packs (default: `feeds`)
+- `AUTO_SYNC_FEEDS_ON_STARTUP`: Automatically sync `FEEDS_DIR` on startup (default: `False`; or call `POST /api/feeds/sync` / `python -m app.services.feed_sync`)
+- `NEWS_RETENTION_DAYS`: Days to retain news items (default: `30`)
+- `NEWS_MAX_ITEMS_PER_TOPIC`: Per-topic article cap (default: `5000`)
+- `EMBED_TITLE_ONLY`: Embed only titles instead of title + RSS summary (default: `False`)
+
+### Scheduled Editions & LLM Synthesis (Kagi News-Style Briefings)
+- `LLM_ENABLED`: Enable LLM synthesis for editions (default: `True`; falls back gracefully when unconfigured)
+- `LLM_BASE_URL`: OpenAI-compatible chat completions base URL (default: `https://api.openai.com/v1`; supports OpenRouter, Gemini OpenAI-compat, Ollama, vLLM)
+- `LLM_API_KEY`: API key for the LLM endpoint (optional for local Ollama/vLLM)
+- `LLM_MODEL`: Model name (default: `gpt-4o-mini`)
+- `EDITION_AUTO_PUBLISH`: Automatically publish scheduled editions in the background worker (default: `True`)
+- `EDITION_SCHEDULE_HOURS`: Comma-separated UTC hours for scheduled editions (default: `6,18`)
+- `EDITION_WINDOW_HOURS`: Lookback window for articles in an edition (default: `24`)
+- `EDITION_MIN_SOURCES`: Minimum distinct publishers required for a multi-source story (default: `2`)
+- `EDITION_MAX_STORIES`: Maximum stories per edition (default: `15`)
+- `EDITION_TIMELINE_LOOKBACK_DAYS`: Days to scan prior editions for developing-story timelines (default: `7`)
+- `PUBLIC_BASE_URL`: Public URL used for RSS feed links in `GET /api/{topic_slug}/feed.xml`
 
 ## License
 
@@ -210,3 +233,4 @@ This project is open source and available under the MIT License.
 ## Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
+

@@ -5,6 +5,13 @@ from typing import Dict, Set
 SUPPORTED_LANGUAGES: Dict[str, str] = {
     "en": "English",
     "de": "German",
+    "fr": "French",
+    "es": "Spanish",
+    "it": "Italian",
+    "nl": "Dutch",
+    "pt": "Portuguese",
+    "ja": "Japanese",
+    "zh": "Chinese",
 }
 
 STOP_WORDS_EN: Set[str] = {

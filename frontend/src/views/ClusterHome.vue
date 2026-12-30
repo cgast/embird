@@ -1,468 +1,1012 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useTopicApi } from '../composables/useTopicApi'
+import { useReaderPrefs } from '../composables/useReaderPrefs'
+import StoryCard from '../components/StoryCard.vue'
 
+const route = useRoute()
 const router = useRouter()
-const { apiUrl, topicPath } = useTopicApi()
+const { topicSlug, apiUrl, authHeaders } = useTopicApi()
+const {
+  readingDepth,
+  fontSize,
+  mutedKeywords,
+  hideRead,
+  preferredLanguage,
+  isRead,
+  markRead,
+  toggleRead,
+  markAllRead,
+  addMutedKeyword,
+  removeMutedKeyword,
+  isStoryMuted,
+} = useReaderPrefs()
 
-const clusters = ref({})
+const edition = ref(null)
+const editionsList = ref([])
+const lenses = ref([])
+const activeLensId = ref(null)
+const languages = ref([])
+const fallbackStories = ref([])
+const isFallbackMode = ref(false)
 const loading = ref(true)
 const error = ref(null)
-const expandedClusters = ref(new Set())
+const generating = ref(false)
+const generateError = ref(null)
+const showMutedPanel = ref(false)
+const showHiddenMuted = ref(false)
+const newMuteWord = ref('')
+const isOffline = ref(typeof navigator !== 'undefined' ? !navigator.onLine : false)
 
-const fetchClusters = async () => {
+const isLoggedIn = computed(() => Boolean(localStorage.getItem('embird_token')))
+
+const FONT_SIZES = ['sm', 'md', 'lg', 'xl']
+
+const stepFontSize = (delta) => {
+  const idx = FONT_SIZES.indexOf(fontSize.value)
+  const next = Math.min(FONT_SIZES.length - 1, Math.max(0, (idx === -1 ? 1 : idx) + delta))
+  fontSize.value = FONT_SIZES[next]
+}
+
+const sourceDomain = (url) => {
   try {
-    loading.value = true
-    error.value = null
-    const response = await fetch(apiUrl('/news/clusters'))
-    if (!response.ok) throw new Error('Failed to fetch clusters')
-    clusters.value = await response.json()
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url || ''
+  }
+}
+
+// Convert legacy /news/clusters payload into StoryCard-compatible items when no edition exists yet
+function mapClustersToFallbackStories(clusterData) {
+  const groups = []
+  for (const [clusterId, cluster] of Object.entries(clusterData || {})) {
+    const parentKeywords = cluster.name || `Cluster ${clusterId}`
+    if (cluster.subclusters && cluster.subclusters.length > 1) {
+      for (const sub of cluster.subclusters) {
+        groups.push({ key: `${clusterId}-${sub.name}`, name: sub.name, articles: sub.articles || [] })
+      }
+    } else {
+      groups.push({ key: String(clusterId), name: parentKeywords, articles: cluster.articles || [] })
+    }
+  }
+
+  const scored = groups
+    .filter((g) => g.articles.length > 0)
+    .map((g) => {
+      const domains = new Set(g.articles.map((a) => sourceDomain(a.url || a.source_url)).filter(Boolean))
+      const sorted = [...g.articles].sort((a, b) => (b.similarity || 0) - (a.similarity || 0))
+      const lead = sorted[0]
+      const categoryTag = (g.name || '').split(',')[0]?.trim() || null
+      return {
+        id: `cluster-${g.key}`,
+        cluster_key: `live:${topicSlug.value}:${g.key}`,
+        headline: lead.title,
+        short_summary: (lead.summary || '').slice(0, 320),
+        category_tag: categoryTag,
+        talking_points: sorted.slice(1, 5).map((a) => `${a.title} (${sourceDomain(a.url || a.source_url)})`),
+        perspectives: [],
+        background: null,
+        quote: null,
+        timeline: [],
+        image_url: sorted.find((a) => a.image_url)?.image_url || null,
+        citations: sorted.map((a) => ({
+          news_id: a.id,
+          title: a.title,
+          url: a.url,
+          source_url: a.source_url,
+          publisher: sourceDomain(a.source_url || a.url),
+          domain: sourceDomain(a.url || a.source_url),
+          published_at: a.published_at || a.first_seen_at,
+        })),
+        source_count: Math.max(domains.size, 1),
+        article_count: g.articles.length,
+        is_developing: false,
+        synthesized: false,
+        _score: domains.size * 25 + g.articles.length * 8,
+      }
+    })
+    .sort((a, b) => b._score - a._score)
+
+  return scored.map((item, i) => ({ ...item, rank: i + 1 }))
+}
+
+const fetchLenses = async () => {
+  try {
+    const res = await fetch(apiUrl('/preference-vectors'))
+    lenses.value = res.ok ? await res.json() : []
+  } catch {
+    lenses.value = []
+  }
+}
+
+const fetchLanguages = async () => {
+  try {
+    const res = await fetch('/api/languages')
+    if (res.ok) languages.value = await res.json()
+  } catch {
+    // Ignore
+  }
+}
+
+const fetchBriefing = async () => {
+  loading.value = true
+  error.value = null
+  generateError.value = null
+  isFallbackMode.value = false
+  showHiddenMuted.value = false
+
+  try {
+    // 1. Fetch available editions list (for Time Travel)
+    const listRes = await fetch(apiUrl('/editions?limit=30'))
+    editionsList.value = listRes.ok ? await listRes.json() : []
+
+    // 2. Fetch requested date/slot or latest published edition (with optional Lens + Language)
+    const targetDate = route.query.date
+    const targetSlot = route.query.slot
+    const params = new URLSearchParams()
+    if (targetSlot && targetDate) params.set('slot', targetSlot)
+    if (activeLensId.value) params.set('lens_id', String(activeLensId.value))
+    if (preferredLanguage.value) params.set('lang', preferredLanguage.value)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+
+    const editionEndpoint = targetDate
+      ? apiUrl(`/editions/${encodeURIComponent(targetDate)}${qs}`)
+      : apiUrl(`/editions/latest${qs}`)
+
+    const edRes = await fetch(editionEndpoint)
+    if (edRes.ok) {
+      edition.value = await edRes.json()
+      fallbackStories.value = []
+      return
+    }
+
+    if (edRes.status === 404 && !targetDate) {
+      // Graceful fallback to live clustered stories until first edition is generated
+      edition.value = null
+      isFallbackMode.value = true
+      const clusterRes = await fetch(apiUrl('/news/clusters'))
+      if (!clusterRes.ok) throw new Error('Failed to load stories')
+      const clusterData = await clusterRes.json()
+      fallbackStories.value = mapClustersToFallbackStories(clusterData)
+      return
+    }
+
+    const errBody = await edRes.json().catch(() => ({}))
+    throw new Error(errBody.detail || 'Edition not found')
   } catch (err) {
     error.value = err.message
-    console.error('Error fetching clusters:', err)
   } finally {
     loading.value = false
   }
 }
 
-// Flatten subclusters to top-level display items with parent tags
-const rankedTopics = computed(() => {
-  const topics = []
-
-  for (const [clusterId, cluster] of Object.entries(clusters.value)) {
-    const parentKeywords = cluster.name || `Cluster ${clusterId}`
-
-    if (cluster.subclusters && cluster.subclusters.length > 1) {
-      // Promote each subcluster to a top-level topic
-      for (const sub of cluster.subclusters) {
-        topics.push({
-          id: `${clusterId}-${sub.name}`,
-          name: sub.name,
-          parentName: parentKeywords,
-          articles: sub.articles || [],
-          subclusters: sub.subclusters || null,
-          score: computeScore(sub.articles || [])
-        })
-      }
-    } else {
-      // No subclusters — show the cluster itself
-      topics.push({
-        id: clusterId,
-        name: cluster.name || `Cluster ${clusterId}`,
-        parentName: null,
-        articles: cluster.articles || [],
-        subclusters: null,
-        score: computeScore(cluster.articles || [])
-      })
+const generateEditionNow = async () => {
+  try {
+    generating.value = true
+    generateError.value = null
+    const response = await fetch(apiUrl('/editions/generate'), {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ slot: 'daily', force: true }),
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      throw new Error(data.detail || 'Failed to generate edition')
     }
+    if (route.query.date) {
+      await router.replace({ query: {} })
+    }
+    await fetchBriefing()
+  } catch (err) {
+    generateError.value = err.message
+  } finally {
+    generating.value = false
   }
+}
 
-  // Sort by score descending
-  topics.sort((a, b) => b.score - a.score)
-  return topics
+const allStories = computed(() => {
+  if (edition.value && Array.isArray(edition.value.stories)) {
+    return edition.value.stories
+  }
+  return fallbackStories.value
 })
 
-// Scoring: more articles = more relevant, more hits = more important, age decays
-function computeScore(articles) {
-  if (!articles || articles.length === 0) return 0
+const mutedCount = computed(() => allStories.value.filter((s) => isStoryMuted(s)).length)
 
-  const now = Date.now()
-  const articleCount = articles.length
+const visibleStories = computed(() => {
+  return allStories.value.filter((story) => {
+    if (!showHiddenMuted.value && isStoryMuted(story)) return false
+    if (hideRead.value && isRead(story)) return false
+    return true
+  })
+})
 
-  let totalHits = 0
-  let newestMs = 0
-  let oldestMs = Infinity
+const unmutedStories = computed(() =>
+  showHiddenMuted.value ? allStories.value : allStories.value.filter((s) => !isStoryMuted(s))
+)
 
-  for (const a of articles) {
-    totalHits += a.hit_count || 1
-    const firstSeen = new Date(a.first_seen_at).getTime()
-    const lastSeen = new Date(a.last_seen_at).getTime()
-    if (lastSeen > newestMs) newestMs = lastSeen
-    if (firstSeen < oldestMs) oldestMs = firstSeen
-  }
+const readCount = computed(() => unmutedStories.value.filter((s) => isRead(s)).length)
 
-  // Relevance span in hours (how long the topic has been active)
-  const spanHours = Math.max((newestMs - oldestMs) / 3600000, 0.1)
-  // Age: hours since newest article
-  const ageHours = Math.max((now - newestMs) / 3600000, 0)
+const progressPercent = computed(() => {
+  if (!unmutedStories.value.length) return 0
+  return Math.round((readCount.value / unmutedStories.value.length) * 100)
+})
 
-  // Score formula:
-  // - article count (weight: 10) — more coverage = more relevant
-  // - total hits (weight: 2) — cross-source validation
-  // - span bonus (weight: 1.5) — sustained relevance
-  // - age decay (exponential half-life of 12 hours)
-  const decayFactor = Math.pow(0.5, ageHours / 12)
-  const rawScore = (articleCount * 10) + (totalHits * 2) + (spanHours * 1.5)
+const isAllCaughtUp = computed(
+  () => unmutedStories.value.length > 0 && readCount.value >= unmutedStories.value.length
+)
 
-  return rawScore * decayFactor
-}
+const currentEditionIndex = computed(() => {
+  if (!edition.value || !editionsList.value.length) return -1
+  return editionsList.value.findIndex((e) => e.id === edition.value.id)
+})
 
-const formatRelativeTime = (dateString) => {
-  const date = new Date(dateString)
-  const now = new Date()
-  const diffMs = now - date
-  const diffMins = Math.floor(diffMs / 60000)
-  const diffHours = Math.floor(diffMs / 3600000)
-  const diffDays = Math.floor(diffMs / 86400000)
-  if (diffMins < 1) return 'just now'
-  if (diffMins < 60) return `${diffMins}m ago`
-  if (diffHours < 24) return `${diffHours}h ago`
-  if (diffDays < 7) return `${diffDays}d ago`
-  return date.toLocaleDateString()
-}
+const hasOlderEdition = computed(
+  () => currentEditionIndex.value >= 0 && currentEditionIndex.value < editionsList.value.length - 1
+)
+const hasNewerEdition = computed(() => currentEditionIndex.value > 0)
 
-const sourceDomain = (sourceUrl) => {
-  try {
-    return new URL(sourceUrl).hostname.replace('www.', '')
-  } catch {
-    return sourceUrl
-  }
-}
-
-const getNewestArticle = (articles) => {
-  if (!articles || articles.length === 0) return null
-  return articles.reduce((newest, article) => {
-    return new Date(article.last_seen_at) > new Date(newest.last_seen_at) ? article : newest
-  }, articles[0])
-}
-
-const getAllTags = (topic) => {
-  const tags = []
-  const seen = new Set()
-  const addTags = (nameStr) => {
-    if (!nameStr) return
-    for (const t of nameStr.split(',')) {
-      const trimmed = t.trim().toLowerCase()
-      if (trimmed && !seen.has(trimmed)) {
-        seen.add(trimmed)
-        tags.push(trimmed)
-      }
-    }
-  }
-  addTags(topic.parentName)
-  addTags(topic.name)
-  return tags
-}
-
-const sortedArticles = (articles) => {
-  if (!articles || articles.length === 0) return []
-  return [...articles].sort((a, b) => new Date(b.first_seen_at) - new Date(a.first_seen_at))
-}
-
-const toggleCluster = (topicId) => {
-  if (expandedClusters.value.has(topicId)) {
-    expandedClusters.value.delete(topicId)
+const selectEdition = (ed) => {
+  if (!ed) return
+  if (editionsList.value[0] && ed.id === editionsList.value[0].id) {
+    router.push({ path: `/${topicSlug.value}/` })
   } else {
-    expandedClusters.value.add(topicId)
+    router.push({
+      path: `/${topicSlug.value}/`,
+      query: { date: ed.edition_date, slot: ed.slot },
+    })
   }
-  expandedClusters.value = new Set(expandedClusters.value)
 }
 
-const isExpanded = (topicId) => expandedClusters.value.has(topicId)
-
-const goToArticle = (id, event) => {
-  event.stopPropagation()
-  router.push(topicPath(`/news/${id}`))
+const selectDateFromTimeline = (dateStr) => {
+  if (!dateStr) return
+  router.push({ path: `/${topicSlug.value}/`, query: { date: dateStr } })
 }
 
-const formatScore = (score) => {
-  if (score >= 100) return Math.round(score)
-  return score.toFixed(1)
+const onEditionSelectChange = (event) => {
+  const id = Number(event.target.value)
+  const target = editionsList.value.find((e) => e.id === id)
+  if (target) selectEdition(target)
 }
+
+const handleAddMute = () => {
+  if (addMutedKeyword(newMuteWord.value)) {
+    newMuteWord.value = ''
+  }
+}
+
+const formatEditionDate = (dateStr) => {
+  if (!dateStr) return ''
+  const [y, m, d] = dateStr.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return dt.toLocaleDateString(undefined, {
+    weekday: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+const formatEditionOption = (ed) => {
+  const datePart = formatEditionDate(ed.edition_date)
+  return `${datePart} · ${ed.slot} (${ed.story_count})`
+}
+
+const handleOnlineStatus = () => {
+  isOffline.value = !navigator.onLine
+}
+
+watch(topicSlug, () => {
+  activeLensId.value = null
+  fetchLenses()
+  fetchBriefing()
+})
+
+watch(
+  [() => route.query.date, () => route.query.slot, activeLensId, preferredLanguage],
+  () => {
+    fetchBriefing()
+  }
+)
 
 onMounted(() => {
-  fetchClusters()
+  fetchLanguages()
+  fetchLenses()
+  fetchBriefing()
+  window.addEventListener('online', handleOnlineStatus)
+  window.addEventListener('offline', handleOnlineStatus)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('online', handleOnlineStatus)
+  window.removeEventListener('offline', handleOnlineStatus)
 })
 </script>
 
 <template>
-  <div class="container">
-    <div class="home-header">
-      <h1>Top Stories</h1>
-      <p class="text-muted">Ranked by relevance, coverage, and recency</p>
+  <div class="container briefing-container">
+    <!-- Offline notice -->
+    <div v-if="isOffline" class="status-banner status-offline">
+      Offline mode — displaying cached briefing data.
     </div>
 
+    <!-- Masthead -->
+    <header class="briefing-masthead">
+      <div class="masthead-top">
+        <div>
+          <h1 class="masthead-title">
+            {{ edition?.topic_name || topicSlug }}
+          </h1>
+          <p v-if="edition" class="masthead-meta">
+            <span>{{ formatEditionDate(edition.edition_date) }}</span>
+            <span class="dot">·</span>
+            <span>{{ edition.slot }} edition</span>
+            <span class="dot">·</span>
+            <span>{{ edition.story_count }} stories from {{ edition.source_count }} sources</span>
+          </p>
+          <p v-else-if="isFallbackMode" class="masthead-meta">
+            Live clustered stories · No scheduled daily edition published yet
+          </p>
+        </div>
+
+        <!-- Time Travel & Export actions -->
+        <div class="masthead-actions">
+          <div v-if="editionsList.length > 1 && edition" class="time-travel">
+            <button
+              type="button"
+              class="icon-btn"
+              title="Older edition"
+              :disabled="!hasOlderEdition"
+              @click="selectEdition(editionsList[currentEditionIndex + 1])"
+            >
+              ‹
+            </button>
+            <select
+              class="edition-select"
+              :value="edition.id"
+              aria-label="Select edition date"
+              @change="onEditionSelectChange"
+            >
+              <option v-for="ed in editionsList" :key="ed.id" :value="ed.id">
+                {{ formatEditionOption(ed) }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="icon-btn"
+              title="Newer edition"
+              :disabled="!hasNewerEdition"
+              @click="selectEdition(editionsList[currentEditionIndex - 1])"
+            >
+              ›
+            </button>
+          </div>
+
+          <div v-if="edition" class="export-links">
+            <a :href="apiUrl('/feed.xml')" target="_blank" rel="noopener" class="chip-link" title="Subscribe via RSS">
+              RSS
+            </a>
+            <a :href="apiUrl('/edition.json')" target="_blank" rel="noopener" class="chip-link" title="Raw Edition JSON">
+              JSON
+            </a>
+          </div>
+
+          <button
+            v-if="isLoggedIn"
+            type="button"
+            class="btn btn-sm btn-outline"
+            :disabled="generating"
+            @click="generateEditionNow"
+          >
+            {{ generating ? 'Generating…' : edition ? 'Refresh Edition' : 'Generate Edition' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Reading Controls Toolbar -->
+      <div class="controls-bar">
+        <div class="segmented" role="group" aria-label="Reading depth">
+          <button
+            type="button"
+            :class="{ active: readingDepth === 'headlines' }"
+            @click="readingDepth = 'headlines'"
+          >
+            Headlines
+          </button>
+          <button
+            type="button"
+            :class="{ active: readingDepth === 'brief' }"
+            @click="readingDepth = 'brief'"
+          >
+            Brief
+          </button>
+          <button
+            type="button"
+            :class="{ active: readingDepth === 'full' }"
+            @click="readingDepth = 'full'"
+          >
+            Full
+          </button>
+        </div>
+
+        <div class="toolbar-right">
+          <select
+            v-if="languages.length > 0 && edition"
+            v-model="preferredLanguage"
+            class="lang-select"
+            aria-label="Reading language"
+            title="Translate briefing into your preferred language"
+          >
+            <option value="">Original ({{ (edition.language || 'en').toUpperCase() }})</option>
+            <option v-for="l in languages" :key="l.code" :value="l.code">
+              {{ l.name }}
+            </option>
+          </select>
+
+          <div class="font-controls" role="group" aria-label="Text size">
+            <button type="button" class="tool-btn" title="Smaller text" :disabled="fontSize === 'sm'" @click="stepFontSize(-1)">
+              A-
+            </button>
+            <button type="button" class="tool-btn" title="Larger text" :disabled="fontSize === 'xl'" @click="stepFontSize(1)">
+              A+
+            </button>
+          </div>
+
+          <button
+            type="button"
+            class="tool-btn"
+            :class="{ active: hideRead }"
+            @click="hideRead = !hideRead"
+          >
+            {{ hideRead ? 'Unread only' : 'All stories' }}
+          </button>
+
+          <button
+            type="button"
+            class="tool-btn"
+            :class="{ active: showMutedPanel || mutedKeywords.length > 0 }"
+            @click="showMutedPanel = !showMutedPanel"
+          >
+            Filters{{ mutedKeywords.length ? ` (${mutedKeywords.length})` : '' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- Semantic Lenses Bar (EmBird Preference Vectors applied to the daily briefing) -->
+      <div v-if="lenses.length > 0 && edition" class="lens-bar" role="group" aria-label="Semantic lenses">
+        <span class="lens-label">Lens:</span>
+        <button
+          type="button"
+          class="lens-pill"
+          :class="{ active: activeLensId === null }"
+          @click="activeLensId = null"
+        >
+          Editorial
+        </button>
+        <button
+          v-for="lens in lenses"
+          :key="lens.id"
+          type="button"
+          class="lens-pill"
+          :class="{ active: activeLensId === lens.id }"
+          :title="lens.description"
+          @click="activeLensId = activeLensId === lens.id ? null : lens.id"
+        >
+          {{ lens.title }}
+        </button>
+      </div>
+
+      <!-- Collapsible Local Mute Filters -->
+      <div v-if="showMutedPanel" class="mute-panel">
+        <form class="mute-form" @submit.prevent="handleAddMute">
+          <input
+            v-model="newMuteWord"
+            type="text"
+            class="mute-input"
+            placeholder="Mute a keyword or topic locally (e.g. crypto, sports)..."
+          />
+          <button type="submit" class="btn btn-sm btn-primary">Mute</button>
+        </form>
+        <div v-if="mutedKeywords.length" class="mute-chips">
+          <span v-for="kw in mutedKeywords" :key="kw" class="mute-chip">
+            {{ kw }}
+            <button type="button" aria-label="Remove filter" @click="removeMutedKeyword(kw)">×</button>
+          </span>
+        </div>
+        <p v-else class="mute-hint">
+          Muted words are stored only in your browser—no account or tracking required.
+        </p>
+      </div>
+
+      <!-- Reading Progress Bar -->
+      <div v-if="!loading && unmutedStories.length > 0" class="progress-row">
+        <div class="progress-track">
+          <div class="progress-fill" :style="{ width: `${progressPercent}%` }"></div>
+        </div>
+        <span class="progress-label">{{ readCount }} / {{ unmutedStories.length }} read</span>
+        <button
+          v-if="!isAllCaughtUp"
+          type="button"
+          class="mark-all-btn"
+          @click="markAllRead(unmutedStories)"
+        >
+          Mark all read
+        </button>
+      </div>
+    </header>
+
+    <!-- Admin generation error -->
+    <div v-if="generateError" class="alert mb-3">
+      <strong>Edition generation failed:</strong> {{ generateError }}
+    </div>
+
+    <!-- Fallback notice -->
+    <div v-if="!loading && isFallbackMode" class="status-banner">
+      <span>Showing live clustered stories. Generate a daily edition for synthesized neutral summaries, highlights, and perspectives.</span>
+    </div>
+
+    <!-- Muted stories notice -->
+    <div v-if="!loading && mutedCount > 0" class="muted-notice">
+      <span>{{ mutedCount }} stor{{ mutedCount === 1 ? 'y' : 'ies' }} hidden by your keyword filters.</span>
+      <button type="button" class="link-btn" @click="showHiddenMuted = !showHiddenMuted">
+        {{ showHiddenMuted ? 'Hide filtered' : 'Show anyway' }}
+      </button>
+    </div>
+
+    <!-- Loading / Error / Empty -->
     <div v-if="loading" class="loading-container">
       <div class="spinner"></div>
-      <p class="text-muted">Loading stories...</p>
+      <p class="text-muted">Loading briefing…</p>
     </div>
 
     <div v-else-if="error" class="alert">
       <strong>Error:</strong> {{ error }}
     </div>
 
-    <div v-else class="topics-list">
-      <div v-if="rankedTopics.length === 0" class="empty-state">
-        <p class="text-muted">No stories available.</p>
-      </div>
+    <div v-else-if="visibleStories.length === 0" class="caught-up-card">
+      <template v-if="isAllCaughtUp && hideRead">
+        <div class="caught-up-icon">✓</div>
+        <h2>You’re all caught up</h2>
+        <p class="text-muted">
+          You’ve read all {{ unmutedStories.length }} stories in this edition.
+        </p>
+        <button type="button" class="btn btn-sm btn-outline mt-2" @click="hideRead = false">
+          Show read stories
+        </button>
+      </template>
+      <template v-else>
+        <h2>No stories in this briefing yet</h2>
+        <p class="text-muted">
+          Add RSS sources in Settings or wait for the next crawl cycle.
+        </p>
+      </template>
+    </div>
 
-      <div
-        v-for="(topic, rank) in rankedTopics"
-        :key="topic.id"
-        class="topic"
-        :class="{ 'topic-expanded': isExpanded(topic.id) }"
-      >
-        <div class="topic-card" @click="toggleCluster(topic.id)">
-          <div class="topic-rank">#{{ rank + 1 }}</div>
-          <div class="topic-main">
-            <div class="topic-header">
-              <h2 v-if="getNewestArticle(topic.articles)" class="topic-name">{{ getNewestArticle(topic.articles).title }}</h2>
-              <h2 v-else class="topic-name">{{ topic.name }}</h2>
-              <div class="expand-icon" :class="{ 'expanded': isExpanded(topic.id) }">
-                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="6 9 12 15 18 9"></polyline>
-                </svg>
-              </div>
-            </div>
-            <div class="topic-tags">
-              <span v-for="tag in getAllTags(topic)" :key="tag" class="tag tag-keyword">{{ tag }}</span>
-              <span class="tag tag-count">{{ topic.articles.length }} article{{ topic.articles.length !== 1 ? 's' : '' }}</span>
-              <span class="tag tag-score">score {{ formatScore(topic.score) }}</span>
-              <span v-if="getNewestArticle(topic.articles)" class="topic-time text-muted">
-                {{ formatRelativeTime(getNewestArticle(topic.articles).last_seen_at) }}
-              </span>
-            </div>
-          </div>
-        </div>
+    <!-- Stories List -->
+    <div v-else class="stories-stack">
+      <StoryCard
+        v-for="story in visibleStories"
+        :key="story.cluster_key || story.id"
+        :story="story"
+        :depth="readingDepth"
+        :is-read="isRead(story)"
+        @toggle-read="toggleRead"
+        @mark-read="markRead"
+        @select-date="selectDateFromTimeline"
+      />
 
-        <div v-if="isExpanded(topic.id)" class="topic-articles">
-          <div
-            v-for="item in sortedArticles(topic.articles)"
-            :key="item.id"
-            class="article-row"
-            @click="goToArticle(item.id, $event)"
-          >
-            <div class="article-badges">
-              <span class="badge">{{ sourceDomain(item.source_url) }}</span>
-              <span class="badge badge-secondary">{{ item.hit_count }} hit{{ item.hit_count !== 1 ? 's' : '' }}</span>
-            </div>
-            <h3 class="article-title">{{ item.title }}</h3>
-            <p v-if="item.summary" class="article-summary">{{ item.summary }}</p>
-            <span class="text-muted article-time">{{ formatRelativeTime(item.first_seen_at) }}</span>
-          </div>
-        </div>
+      <!-- Calm "Caught Up" Footer -->
+      <div v-if="isAllCaughtUp" class="caught-up-card">
+        <div class="caught-up-icon">✓</div>
+        <h2>You’re all caught up</h2>
+        <p class="text-muted">
+          That’s everything for this edition—no endless feed. Check back at the next scheduled update.
+        </p>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.home-header {
-  margin-bottom: 2rem;
+.briefing-container {
+  max-width: 820px;
 }
 
-.home-header h1 {
-  font-size: 2rem;
-  font-weight: 700;
-  margin-bottom: 0.25rem;
-  color: var(--text-color);
-}
-
-.loading-container,
-.empty-state {
-  text-align: center;
-  padding: 3rem 0;
-}
-
-.topics-list {
+.briefing-masthead {
+  margin-bottom: 1.5rem;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  gap: 0.9rem;
 }
 
-.topic {
-  background: var(--surface-color);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  overflow: hidden;
-  box-shadow: var(--shadow);
-  transition: box-shadow 0.2s ease;
-}
-
-.topic:hover {
-  box-shadow: var(--shadow), 0 4px 12px rgba(0, 0, 0, 0.08);
-}
-
-.topic-expanded {
-  border-color: var(--primary-color);
-}
-
-.topic-card {
+.masthead-top {
   display: flex;
-  align-items: flex-start;
-  gap: 1rem;
-  padding: 1.25rem;
-  cursor: pointer;
-  user-select: none;
-}
-
-.topic-rank {
-  flex-shrink: 0;
-  font-size: 1.125rem;
-  font-weight: 700;
-  color: var(--primary-color);
-  opacity: 0.6;
-  min-width: 2rem;
-  padding-top: 0.125rem;
-}
-
-.topic-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.topic-header {
-  display: flex;
-  align-items: flex-start;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 1rem;
+  flex-wrap: wrap;
 }
 
-.topic-name {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: var(--text-color);
-  line-height: 1.3;
-  margin-bottom: 0.5rem;
+.masthead-title {
+  font-size: 1.85rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 0;
+  text-transform: capitalize;
 }
 
-.expand-icon {
-  flex-shrink: 0;
+.masthead-meta {
+  margin-top: 0.3rem;
+  font-size: 0.86rem;
   color: var(--text-muted);
-  transition: transform 0.2s ease;
-  margin-top: 0.125rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
 }
 
-.expand-icon.expanded {
-  transform: rotate(180deg);
+.dot {
+  opacity: 0.5;
 }
 
-.topic-tags {
+.masthead-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   flex-wrap: wrap;
-  margin-bottom: 0.625rem;
 }
 
-.tag {
-  display: inline-block;
-  padding: 0.2rem 0.5rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  border-radius: 3px;
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.tag-keyword {
-  background: rgba(79, 70, 229, 0.08);
-  color: var(--primary-color);
-}
-
-.tag-count {
-  background: var(--primary-color);
-  color: white;
-}
-
-.tag-score {
-  background: rgba(0, 0, 0, 0.06);
-  color: var(--text-muted);
-}
-
-[data-theme="dark"] .tag-score {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.topic-time {
-  font-size: 0.8125rem;
-}
-
-.topic-articles {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-  padding: 0 1.25rem 1.25rem;
-  border-top: 1px solid var(--border-color);
-  padding-top: 1rem;
-  background: var(--bg-color);
-}
-
-.article-row {
-  padding: 1rem;
-  background: var(--surface-color);
+.time-travel {
+  display: inline-flex;
+  align-items: center;
   border: 1px solid var(--border-color);
   border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.article-row:hover {
-  border-color: var(--primary-color);
-  transform: translateX(4px);
-  box-shadow: var(--shadow);
-}
-
-.article-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.article-title {
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: 0.375rem;
-  color: var(--text-color);
-  line-height: 1.4;
-}
-
-.article-summary {
-  color: var(--text-muted);
-  margin-bottom: 0.375rem;
-  font-size: 0.875rem;
-  line-height: 1.5;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  background: var(--surface-color);
   overflow: hidden;
 }
 
-.article-time {
-  font-size: 0.8125rem;
+.icon-btn {
+  background: none;
+  border: none;
+  color: var(--text-color);
+  padding: 0.3rem 0.55rem;
+  font-size: 1rem;
+  cursor: pointer;
 }
 
-@media (max-width: 768px) {
-  .home-header h1 {
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.edition-select {
+  border: none;
+  border-left: 1px solid var(--border-color);
+  border-right: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-color);
+  font-size: 0.8rem;
+  padding: 0.35rem 0.5rem;
+  cursor: pointer;
+}
+
+.export-links {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.chip-link {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--surface-color);
+  color: var(--text-muted);
+}
+
+.chip-link:hover {
+  color: var(--text-color);
+  border-color: var(--primary-color);
+}
+
+/* Controls Toolbar */
+.controls-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.55rem 0.75rem;
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.segmented {
+  display: inline-flex;
+  background: var(--bg-color);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.segmented button {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+  padding: 0.3rem 0.65rem;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.segmented button.active {
+  background: var(--surface-color);
+  color: var(--text-color);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.font-controls {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.tool-btn {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.28rem 0.55rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tool-btn:hover:not(:disabled),
+.tool-btn.active {
+  color: var(--text-color);
+  border-color: var(--primary-color);
+  background: var(--bg-color);
+}
+
+.tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.lang-select {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  color: var(--text-color);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.26rem 0.45rem;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.lens-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.lens-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-right: 0.15rem;
+}
+
+.lens-pill {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  font-weight: 500;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.lens-pill:hover {
+  color: var(--text-color);
+  border-color: var(--primary-color);
+}
+
+.lens-pill.active {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--surface-color);
+}
+
+/* Mute Panel */
+.mute-panel {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.mute-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.mute-input {
+  flex: 1;
+  padding: 0.4rem 0.65rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-color);
+  color: var(--text-color);
+  font-size: 0.85rem;
+}
+
+.mute-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.mute-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  padding: 0.2rem 0.55rem;
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  color: var(--text-color);
+}
+
+.mute-chip button {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.mute-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* Progress Row */
+.progress-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.progress-track {
+  flex: 1;
+  height: 4px;
+  background: var(--border-color);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--primary-color);
+  transition: width 0.25s ease;
+}
+
+.progress-label {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.mark-all-btn,
+.link-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.78rem;
+  color: var(--primary-color);
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Banners */
+.status-banner {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-left: 3px solid var(--primary-color);
+  border-radius: 6px;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.84rem;
+  color: var(--secondary-color);
+  margin-bottom: 1rem;
+}
+
+.muted-notice {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 0.85rem;
+  padding: 0.45rem 0.75rem;
+  background: var(--surface-color);
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+}
+
+.stories-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.caught-up-card {
+  text-align: center;
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 2.25rem 1.5rem;
+  margin-top: 0.5rem;
+}
+
+.caught-up-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--primary-color);
+  color: var(--surface-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+  font-weight: 700;
+  margin-bottom: 0.75rem;
+}
+
+.caught-up-card h2 {
+  font-size: 1.2rem;
+  margin-bottom: 0.35rem;
+}
+
+.loading-container {
+  text-align: center;
+  padding: 3rem 1rem;
+}
+
+@media (max-width: 640px) {
+  .masthead-title {
     font-size: 1.5rem;
   }
 
-  .topic-card {
-    padding: 1rem;
-    gap: 0.75rem;
-  }
-
-  .topic-rank {
-    font-size: 1rem;
-    min-width: 1.75rem;
-  }
-
-  .topic-name {
-    font-size: 1rem;
-  }
-
-  .topic-articles {
-    padding: 0 1rem 1rem;
-  }
-
-  .article-row {
-    padding: 0.875rem;
-  }
-
-  .article-title {
-    font-size: 0.9375rem;
+  .controls-bar {
+    padding: 0.5rem;
   }
 }
 </style>

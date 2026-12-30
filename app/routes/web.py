@@ -8,11 +8,11 @@ import time
 from datetime import datetime, timedelta, timezone
 import numpy as np
 
-from app.models.url import URL, URLCreate, URLDatabase
+from app.models.source import Source, SourceCreate
 from app.models.news import NewsItem, NewsClusters, NewsUMAP
 from app.models.preference_vector import PreferenceVector, PreferenceVectorCreate, PreferenceVectorResponse
 from app.models.topic import Topic, TopicCreate
-from app.services.db import get_db, url_db, get_all_topics
+from app.services.db import get_db, get_all_topics
 from app.services.visualization import generate_clusters, generate_umap_visualization, update_visualizations
 from app.services.embedding import get_embedding_service
 from app.services.faiss_service import get_faiss_service
@@ -126,17 +126,13 @@ async def delete_topic(topic_slug: str, db: AsyncSession = Depends(get_db)):
     # Delete all associated data
     await db.execute(select(NewsItem).filter(NewsItem.topic_id == topic.id))
     from sqlalchemy import delete
+    await db.execute(delete(Source).where(Source.topic_id == topic.id))
     await db.execute(delete(NewsItem).where(NewsItem.topic_id == topic.id))
     await db.execute(delete(PreferenceVector).where(PreferenceVector.topic_id == topic.id))
     await db.execute(delete(NewsClusters).where(NewsClusters.topic_id == topic.id))
     await db.execute(delete(NewsUMAP).where(NewsUMAP.topic_id == topic.id))
     await db.delete(topic)
     await db.commit()
-
-    # Also delete URLs for this topic from SQLite
-    urls = url_db.get_all_urls(topic_id=topic.id)
-    for u in urls:
-        url_db.delete_url(u.id)
 
     return RedirectResponse(url="/topics", status_code=303)
 
@@ -217,7 +213,8 @@ async def index(request: Request, topic_slug: str, db: AsyncSession = Depends(ge
     scored_items.sort(key=lambda x: x['total_score'], reverse=True)
 
     # Get URLs for this topic
-    urls = url_db.get_all_urls(topic_id=topic.id)
+    urls_res = await db.execute(select(Source).where(Source.topic_id == topic.id).order_by(Source.id.desc()))
+    urls = urls_res.scalars().all()
 
     # Count total news items for this topic
     count_query = select(func.count()).select_from(NewsItem).filter(NewsItem.topic_id == topic.id)
@@ -239,7 +236,8 @@ async def list_urls(request: Request, topic_slug: str, db: AsyncSession = Depend
         raise HTTPException(status_code=403, detail="URL management is disabled")
     topic = await _resolve_topic(topic_slug, db)
     ctx = await _base_context(request, db, topic)
-    urls = url_db.get_all_urls(topic_id=topic.id)
+    urls_res = await db.execute(select(Source).where(Source.topic_id == topic.id).order_by(Source.id.desc()))
+    urls = urls_res.scalars().all()
     ctx.update({"urls": urls, "mode": "list"})
     return request.state.templates.TemplateResponse("url_form.html", ctx)
 
@@ -268,10 +266,13 @@ async def add_url(
         raise HTTPException(status_code=403, detail="URL management is disabled")
     topic = await _resolve_topic(topic_slug, db)
     try:
-        url_create = URLCreate(url=url, type=type)
-        url_db.add_url(url_create, topic_id=topic.id)
+        url_create = SourceCreate(url=url, type=type)
+        source = Source(topic_id=topic.id, url=url_create.url, type=url_create.type)
+        db.add(source)
+        await db.commit()
         return RedirectResponse(url=f"/{topic_slug}/urls", status_code=303)
     except Exception as e:
+        await db.rollback()
         ctx = await _base_context(request, db, topic)
         ctx.update({"error": str(e), "mode": "add"})
         return request.state.templates.TemplateResponse("url_form.html", ctx)
@@ -283,7 +284,8 @@ async def delete_url_confirm(request: Request, topic_slug: str, url_id: int, db:
     if not settings.ENABLE_URL_MANAGEMENT:
         raise HTTPException(status_code=403, detail="URL management is disabled")
     topic = await _resolve_topic(topic_slug, db)
-    url_item = url_db.get_url_by_id(url_id)
+    url_res = await db.execute(select(Source).where(Source.id == url_id, Source.topic_id == topic.id))
+    url_item = url_res.scalars().first()
     if not url_item:
         raise HTTPException(status_code=404, detail="URL not found")
     ctx = await _base_context(request, db, topic)
@@ -296,10 +298,13 @@ async def delete_url_handle(topic_slug: str, url_id: int, db: AsyncSession = Dep
     """Handle URL deletion."""
     if not settings.ENABLE_URL_MANAGEMENT:
         raise HTTPException(status_code=403, detail="URL management is disabled")
-    await _resolve_topic(topic_slug, db)
-    success = url_db.delete_url(url_id)
-    if not success:
+    topic = await _resolve_topic(topic_slug, db)
+    url_res = await db.execute(select(Source).where(Source.id == url_id, Source.topic_id == topic.id))
+    url_item = url_res.scalars().first()
+    if not url_item:
         raise HTTPException(status_code=404, detail="URL not found")
+    await db.delete(url_item)
+    await db.commit()
     return RedirectResponse(url=f"/{topic_slug}/urls", status_code=303)
 
 
@@ -337,7 +342,8 @@ async def list_news(
     total_items = result.scalar()
     total_pages = (total_items + per_page - 1) // per_page
 
-    urls = url_db.get_all_urls(topic_id=topic.id)
+    urls_res = await db.execute(select(Source).where(Source.topic_id == topic.id).order_by(Source.id.desc()))
+    urls = urls_res.scalars().all()
 
     ctx.update({
         "news_items": news_items,
@@ -388,7 +394,8 @@ async def search_form(request: Request, topic_slug: str, db: AsyncSession = Depe
     """Render the search form for a topic."""
     topic = await _resolve_topic(topic_slug, db)
     ctx = await _base_context(request, db, topic)
-    urls = url_db.get_all_urls(topic_id=topic.id)
+    urls_res = await db.execute(select(Source).where(Source.topic_id == topic.id).order_by(Source.id.desc()))
+    urls = urls_res.scalars().all()
     ctx.update({"urls": urls})
     return request.state.templates.TemplateResponse("search.html", ctx)
 

@@ -2,7 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { useTopicApi } from '../composables/useTopicApi'
 
-const { apiUrl } = useTopicApi()
+const { apiUrl, authHeaders } = useTopicApi()
 
 const vectors = ref([])
 const loading = ref(true)
@@ -45,7 +45,7 @@ const createVector = async () => {
   try {
     const response = await fetch(apiUrl('/preference-vectors'), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(newVector.value)
     })
 
@@ -68,7 +68,8 @@ const deleteVector = async (id) => {
 
   try {
     const response = await fetch(apiUrl(`/preference-vectors/${id}`), {
-      method: 'DELETE'
+      method: 'DELETE',
+      headers: authHeaders()
     })
 
     if (!response.ok) throw new Error('Failed to delete vector')
@@ -92,7 +93,7 @@ const saveEdit = async (vector) => {
   try {
     const response = await fetch(apiUrl(`/preference-vectors/${vector.id}`), {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         title: vector.title,
         description: vector.description

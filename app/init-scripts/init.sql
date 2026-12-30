@@ -246,3 +246,109 @@ CREATE INDEX IF NOT EXISTS idx_preference_vectors_topic_id ON preference_vectors
 
 -- Create vector index for similarity search
 CREATE INDEX IF NOT EXISTS preference_vectors_embedding_idx ON preference_vectors USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+
+-- ============================================================
+-- Phase 1: News RSS metadata columns
+-- ============================================================
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='news' AND column_name='published_at') THEN
+        ALTER TABLE news ADD COLUMN published_at TIMESTAMP WITH TIME ZONE;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='news' AND column_name='image_url') THEN
+        ALTER TABLE news ADD COLUMN image_url TEXT;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='news' AND column_name='author') THEN
+        ALTER TABLE news ADD COLUMN author TEXT;
+    END IF;
+END $$;
+
+-- ============================================================
+-- Phase 1: Sources table (replaces SQLite urls.db)
+-- ============================================================
+CREATE TABLE IF NOT EXISTS sources (
+    id SERIAL PRIMARY KEY,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    type VARCHAR(32) NOT NULL DEFAULT 'rss',
+    name TEXT,
+    language VARCHAR(16),
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    scrape_full_text BOOLEAN NOT NULL DEFAULT FALSE,
+    etag TEXT,
+    last_modified TEXT,
+    last_crawled_at TIMESTAMP WITH TIME ZONE,
+    last_error TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT uix_sources_topic_url UNIQUE (topic_id, url)
+);
+CREATE INDEX IF NOT EXISTS idx_sources_topic_id ON sources(topic_id);
+
+-- ============================================================
+-- Phase 2: Scheduled Editions & Synthesized Stories
+-- ============================================================
+CREATE TABLE IF NOT EXISTS editions (
+    id SERIAL PRIMARY KEY,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    edition_date DATE NOT NULL,
+    slot VARCHAR(32) NOT NULL DEFAULT 'daily',
+    window_hours INTEGER NOT NULL DEFAULT 24,
+    status VARCHAR(32) NOT NULL DEFAULT 'published',
+    article_count INTEGER NOT NULL DEFAULT 0,
+    source_count INTEGER NOT NULL DEFAULT 0,
+    story_count INTEGER NOT NULL DEFAULT 0,
+    model_name VARCHAR(128),
+    error_message TEXT,
+    published_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT uix_editions_topic_date_slot UNIQUE (topic_id, edition_date, slot)
+);
+CREATE INDEX IF NOT EXISTS idx_editions_topic_date ON editions(topic_id, edition_date);
+
+CREATE TABLE IF NOT EXISTS stories (
+    id SERIAL PRIMARY KEY,
+    edition_id INTEGER NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    rank INTEGER NOT NULL,
+    cluster_key VARCHAR(128),
+    headline TEXT NOT NULL,
+    short_summary TEXT NOT NULL,
+    category_tag VARCHAR(128),
+    talking_points JSONB NOT NULL DEFAULT '[]'::jsonb,
+    perspectives JSONB NOT NULL DEFAULT '[]'::jsonb,
+    background TEXT,
+    quote JSONB,
+    timeline JSONB NOT NULL DEFAULT '[]'::jsonb,
+    citations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    image_url TEXT,
+    source_count INTEGER NOT NULL DEFAULT 0,
+    article_count INTEGER NOT NULL DEFAULT 0,
+    score FLOAT NOT NULL DEFAULT 0.0,
+    is_developing BOOLEAN NOT NULL DEFAULT FALSE,
+    synthesized BOOLEAN NOT NULL DEFAULT FALSE,
+    centroid_embedding vector(1024),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_stories_edition_rank ON stories(edition_id, rank);
+CREATE INDEX IF NOT EXISTS idx_stories_topic_created ON stories(topic_id, created_at);
+
+CREATE TABLE IF NOT EXISTS story_translations (
+    id SERIAL PRIMARY KEY,
+    story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+    language VARCHAR(16) NOT NULL,
+    headline TEXT NOT NULL,
+    short_summary TEXT NOT NULL,
+    category_tag VARCHAR(128),
+    talking_points JSONB NOT NULL DEFAULT '[]'::jsonb,
+    perspectives JSONB NOT NULL DEFAULT '[]'::jsonb,
+    background TEXT,
+    quote JSONB,
+    model_name VARCHAR(128),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT uix_story_translations_story_lang UNIQUE (story_id, language)
+);
+CREATE INDEX IF NOT EXISTS idx_story_translations_story_id ON story_translations(story_id);
+
+

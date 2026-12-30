@@ -10,6 +10,7 @@ import Archive from './views/Archive.vue'
 import WallOfNews from './views/WallOfNews.vue'
 import NewsDetail from './views/NewsDetail.vue'
 import ClusterDetail from './views/ClusterDetail.vue'
+import StoryDetail from './views/StoryDetail.vue'
 import Settings from './views/Settings.vue'
 import LandingPage from './views/LandingPage.vue'
 
@@ -17,6 +18,7 @@ import LandingPage from './views/LandingPage.vue'
 const routes = [
   { path: '/', name: 'landing', component: LandingPage },
   { path: '/:topicSlug/', name: 'topnews', component: ClusterHome },
+  { path: '/:topicSlug/story/:id', name: 'story-detail', component: StoryDetail },
   { path: '/:topicSlug/newnews', name: 'newnews', component: Archive },
   { path: '/:topicSlug/wall', name: 'wall', component: WallOfNews },
   { path: '/:topicSlug/cluster/:id', name: 'cluster-detail', component: ClusterDetail },
@@ -35,3 +37,10 @@ const router = createRouter({
 const app = createApp(App)
 app.use(router)
 app.mount('#app')
+
+// Register offline-capable PWA service worker in production
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {})
+  })
+}

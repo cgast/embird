@@ -1,0 +1,23 @@
+{
+  "name": "EmBird — Daily News Briefings",
+  "short_name": "EmBird",
+  "description": "Calm, multi-source daily news briefings with zero ads and zero tracking.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f5f5",
+  "theme_color": "#111111",
+  "icons": [
+    {
+      "src": "/embird-logo-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/embird-logo-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

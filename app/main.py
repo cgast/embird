@@ -67,9 +67,12 @@ async def startup_event():
         await init_db()
         logger.info("Database tables ensured")
 
-        # Ensure default topic exists
+        # Ensure default topic exists and optionally sync declarative feed packs
         async with AsyncSessionLocal() as session:
             await ensure_default_topic(session)
+            if settings.AUTO_SYNC_FEEDS_ON_STARTUP:
+                from app.services.feed_sync import sync_feeds_from_directory
+                await sync_feeds_from_directory(session)
         logger.info("Default topic ensured")
 
         # Initialize FAISS service

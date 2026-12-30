@@ -6,6 +6,8 @@ from sqlalchemy.dialects.postgresql import ARRAY, FLOAT
 from pgvector.sqlalchemy import Vector
 from pydantic import BaseModel
 
+from app.config import settings
+
 Base = declarative_base()
 
 class NewsItem(Base):
@@ -18,10 +20,13 @@ class NewsItem(Base):
     summary = Column(Text, nullable=True)
     url = Column(String, nullable=False)
     source_url = Column(String, nullable=False, index=True)
+    published_at = Column(DateTime(timezone=True), nullable=True)
+    image_url = Column(Text, nullable=True)
+    author = Column(Text, nullable=True)
     first_seen_at = Column(DateTime(timezone=True), nullable=False)
     last_seen_at = Column(DateTime(timezone=True), nullable=False, index=True)
     hit_count = Column(Integer, nullable=False, default=1)
-    embedding = Column(Vector(1024), nullable=True)  # Using 1024 dimensions for Cohere embed-english-v3.0
+    embedding = Column(Vector(settings.VECTOR_DIMENSIONS), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
@@ -99,6 +104,9 @@ class NewsItemCreate(NewsItemBase):
 class NewsItemResponse(NewsItemBase):
     """Model for returning a news item."""
     id: int
+    published_at: Optional[datetime] = None
+    image_url: Optional[str] = None
+    author: Optional[str] = None
     first_seen_at: datetime
     last_seen_at: datetime
     hit_count: int
