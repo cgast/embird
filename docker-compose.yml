@@ -99,7 +99,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f 'crawler_service' || exit 1"]
+      test: ["CMD", "python", "-c", "import glob, sys\nfor p in glob.glob('/proc/[0-9]*/cmdline'):\n try:\n  if b'\\x00app.crawler_service\\x00' in open(p, 'rb').read(): sys.exit(0)\n except OSError: pass\nsys.exit(1)"]
       interval: 30s
       timeout: 10s
       retries: 3
