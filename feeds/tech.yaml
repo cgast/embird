@@ -1,7 +1,7 @@
 slug: tech
 name: Technology
 language: en
-description: Computing, AI, open source, hardware, and tech policy
+description: Computing, AI, open source, hardware, security, and tech policy
 feeds:
   - name: Ars Technica
     url: https://feeds.arstechnica.com/arstechnica/index
@@ -13,13 +13,33 @@ feeds:
     url: https://www.wired.com/feed/rss
   - name: The Register
     url: https://www.theregister.com/headlines.atom
+  - name: Techmeme
+    url: https://www.techmeme.com/feed.xml
   - name: Hacker News Frontpage
     url: https://hnrss.org/frontpage
   - name: MIT Technology Review
     url: https://www.technologyreview.com/feed/
+  - name: IEEE Spectrum
+    url: https://spectrum.ieee.org/feeds/feed.rss
   - name: 404 Media
     url: https://www.404media.co/rss/
   - name: LWN.net
     url: https://lwn.net/headlines/rss
+  - name: Phoronix
+    url: https://www.phoronix.com/rss.php
   - name: Slashdot
     url: https://rss.slashdot.org/Slashdot/slashdotMain
+  - name: Engadget
+    url: https://www.engadget.com/rss.xml
+  - name: ZDNET
+    url: https://www.zdnet.com/news/rss.xml
+  - name: BleepingComputer
+    url: https://www.bleepingcomputer.com/feed/
+  - name: Krebs on Security
+    url: https://krebsonsecurity.com/feed/
+  - name: Tom's Hardware
+    url: https://www.tomshardware.com/feeds/all
+  - name: BBC Technology
+    url: https://feeds.bbci.co.uk/news/technology/rss.xml
+  - name: The Guardian Technology
+    url: https://www.theguardian.com/uk/technology/rss

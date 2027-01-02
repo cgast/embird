@@ -15,11 +15,31 @@ feeds:
     url: https://rss.dw.com/xml/rss-en-world
   - name: France 24
     url: https://www.france24.com/en/rss
+  - name: Euronews
+    url: https://www.euronews.com/rss?level=theme&name=news
+  - name: Politico Europe
+    url: https://www.politico.eu/feed/
+  - name: Sky News World
+    url: https://feeds.skynews.com/feeds/rss/world.xml
+  - name: New York Times World
+    url: https://rss.nytimes.com/services/xml/rss/nyt/World.xml
+  - name: PBS NewsHour World
+    url: https://www.pbs.org/newshour/feeds/rss/world
+  - name: CBS News World
+    url: https://www.cbsnews.com/latest/rss/world
   - name: ABC News International
     url: https://abcnews.go.com/abcnews/internationalheadlines
   - name: CBC World
     url: https://www.cbc.ca/webfeed/rss/rss-world
-  - name: Nikkei / NHK World
+  - name: UN News
+    url: https://news.un.org/feed/subscribe/en/news/all/rss.xml
+  - name: NHK World
     url: https://www3.nhk.or.jp/rss/news/cat6.xml
-  - name: Euronews
-    url: https://www.euronews.com/rss?level=theme&name=news
+  - name: The Japan Times
+    url: https://www.japantimes.co.jp/feed/
+  - name: South China Morning Post World
+    url: https://www.scmp.com/rss/91/feed
+  - name: ABC Australia World
+    url: https://www.abc.net.au/news/feed/51120/rss.xml
+  - name: The Hindu International
+    url: https://www.thehindu.com/news/international/feeder/default.rss
